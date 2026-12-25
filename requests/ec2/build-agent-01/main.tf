@@ -42,7 +42,7 @@ module "ec2" {
   source        = "git::https://github.com/sandisk-backstage-demo/terraform-modules.git//modules/ec2-governed?ref=v0.2.0"
   name          = "build-agent-01"
   environment   = "dev"
-  instance_type = "t3a.medium"
+  instance_type = "t3.2xlarge"
 }
 
 output "instance_id" {
