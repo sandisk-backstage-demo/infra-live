@@ -49,3 +49,15 @@ variable "audit_retention_days" {
   type        = number
   default     = 30
 }
+
+variable "github_org_id" {
+  description = "Numeric ID of the GitHub org (gh api orgs/<org> --jq .id). Used by the immutable OIDC subject format."
+  type        = string
+  default     = "370868889"
+}
+
+variable "infra_live_repo_id" {
+  description = "Numeric ID of the infra-live repo (gh api repos/<org>/infra-live --jq .id). Used by the immutable OIDC subject format."
+  type        = string
+  default     = "1511271311"
+}

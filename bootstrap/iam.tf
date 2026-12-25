@@ -2,6 +2,12 @@ locals {
   oidc_host = "token.actions.githubusercontent.com"
   repo_sub  = "repo:${var.github_org}/${var.infra_live_repo}"
 
+  # GitHub "immutable subject" format: the sub claim carries the numeric org
+  # and repo IDs, e.g. repo:<org>@<org_id>/<repo>@<repo_id>:pull_request.
+  # infra-live uses it (use_immutable_subject = true), so the trust accepts both.
+  repo_sub_immutable  = "repo:${var.github_org}@${var.github_org_id}/${var.infra_live_repo}@${var.infra_live_repo_id}"
+  apply_sub_immutable = var.github_plan_option == "B" ? "${local.repo_sub_immutable}:ref:refs/heads/main" : "${local.repo_sub_immutable}:environment:${var.approval_environment}"
+
   # Options A and C gate apply with a GitHub environment; option B has none,
   # so apply runs on pushes to main. The `sub` claim differs accordingly.
   apply_sub = var.github_plan_option == "B" ? "${local.repo_sub}:ref:refs/heads/main" : "${local.repo_sub}:environment:${var.approval_environment}"
@@ -24,9 +30,9 @@ data "aws_iam_openid_connect_provider" "github" {
 
 data "aws_iam_policy_document" "trust" {
   for_each = {
-    plan       = "${local.repo_sub}:pull_request"
-    apply      = local.apply_sub
-    app_deploy = "repo:${var.github_org}/*:ref:refs/heads/main"
+    plan       = ["${local.repo_sub}:pull_request", "${local.repo_sub_immutable}:pull_request"]
+    apply      = [local.apply_sub, local.apply_sub_immutable]
+    app_deploy = ["repo:${var.github_org}/*:ref:refs/heads/main", "repo:${var.github_org}@${var.github_org_id}/*:ref:refs/heads/main"]
   }
 
   statement {
@@ -47,7 +53,7 @@ data "aws_iam_policy_document" "trust" {
     condition {
       test     = "StringLike"
       variable = "${local.oidc_host}:sub"
-      values   = [each.value]
+      values   = each.value
     }
   }
 }
