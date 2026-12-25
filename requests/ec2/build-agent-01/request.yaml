@@ -1,0 +1,6 @@
+type: ec2
+name: build-agent-01
+environment: dev
+requester: user:default/amitvaja-prama
+manager: amitvaja-prama
+app_repo: ''

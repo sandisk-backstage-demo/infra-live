@@ -1,0 +1,14 @@
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: build-agent-01-ec2
+  description: Governed EC2 t3a.medium (dev)
+  links:
+    - url: https://us-east-1.console.aws.amazon.com/ec2/home?region=us-east-1#Instances:tag:Name=build-agent-01-dev
+      title: Open in EC2 console
+    - url: https://github.com/sandisk-backstage-demo/infra-live/tree/main/requests/ec2/build-agent-01
+      title: Request and Terraform
+spec:
+  type: ec2-instance
+  owner: user:default/amitvaja-prama
+  system: platform
