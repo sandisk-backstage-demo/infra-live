@@ -32,11 +32,15 @@ SSM_PARAMS=(
   /sbd/acm/wildcard_cert_arn
   /sbd/golden-ami/al2023
 )
-REPO_VARS=(AWS_REGION TF_VERSION CONFTEST_VERSION POLICY_REF GHA_PLAN_ROLE_ARN GHA_APPLY_ROLE_ARN AUDIT_BUCKET CI_APP_ID)
-REPO_SECRETS=(CI_APP_PRIVATE_KEY INFRACOST_API_KEY)
+REPO_VARS=(AWS_REGION TF_VERSION CONFTEST_VERSION POLICY_REF GHA_PLAN_ROLE_ARN GHA_APPLY_ROLE_ARN AUDIT_BUCKET)
+# Optional: CI app (only needed if terraform-modules is private) and Infracost
+# (cost comment and budget check). Missing ones are reported as WARN.
+OPTIONAL_VARS=(CI_APP_ID)
+OPTIONAL_SECRETS=(CI_APP_PRIVATE_KEY INFRACOST_API_KEY)
 
 failures=0
 pass() { printf 'PASS  %s\n' "$1"; }
+warn() { printf 'WARN  %s\n' "$1"; }
 fail() {
   printf 'FAIL  %s\n' "$1"
   failures=$((failures + 1))
@@ -147,12 +151,15 @@ if vars=$(gh variable list --repo "$REPO" --json name --jq '.[].name' 2>/dev/nul
   for v in "${REPO_VARS[@]}"; do
     if grep -qx "$v" <<<"$vars"; then pass "Repo variable $v"; else fail "Repo variable $v missing"; fi
   done
+  for v in "${OPTIONAL_VARS[@]}"; do
+    if grep -qx "$v" <<<"$vars"; then pass "Repo variable $v (optional)"; else warn "Repo variable $v not set (optional)"; fi
+  done
 else
   fail "Repo variables: cannot list variables on $REPO"
 fi
 if secrets=$(gh secret list --repo "$REPO" --json name --jq '.[].name' 2>/dev/null); then
-  for s in "${REPO_SECRETS[@]}"; do
-    if grep -qx "$s" <<<"$secrets"; then pass "Repo secret $s"; else fail "Repo secret $s missing"; fi
+  for s in "${OPTIONAL_SECRETS[@]}"; do
+    if grep -qx "$s" <<<"$secrets"; then pass "Repo secret $s (optional)"; else warn "Repo secret $s not set (optional)"; fi
   done
 else
   fail "Repo secrets: cannot list secrets on $REPO"
