@@ -1,0 +1,16 @@
+# Local agent working files
+.agents/
+
+# Terraform caches, state and plan output (state lives in S3)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+tfplan
+*.tfplan
+plan.json
+crash.log
+crash.*.log
+
+# Keep provider lock files (.terraform.lock.hcl) in git.

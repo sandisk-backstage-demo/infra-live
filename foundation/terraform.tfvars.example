@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars and replace the sample values.
+account_id        = "704019167181"
+region            = "us-east-1"
+create_cloudtrail = false # teamIdcTrails already exists in Sandbox

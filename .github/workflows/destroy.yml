@@ -1,0 +1,100 @@
+# Destroys the resources of one request folder. Run it from main:
+#   gh workflow run destroy.yml -R sandisk-backstage-demo/infra-live --ref main -f request_dir=requests/test/smoke-bucket
+name: destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_dir:
+        description: 'Request folder to destroy, for example requests/test/smoke-bucket'
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: destroy-${{ inputs.request_dir }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  destroy:
+    runs-on: ubuntu-latest
+    # Same gate and role as apply. Option B: delete the next line.
+    environment: approval
+    env:
+      REQUEST_DIR: ${{ inputs.request_dir }}
+    steps:
+      - name: Validate input
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run destroy from main (got $GITHUB_REF)"
+            exit 1
+          fi
+          if ! [[ "$REQUEST_DIR" =~ ^requests/[a-z0-9-]+/[a-z0-9-]+$ ]]; then
+            echo "::error::request_dir must match ^requests/[a-z0-9-]+/[a-z0-9-]+\$ (got '$REQUEST_DIR')"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # full history: created_date is the first commit of the request folder
+          persist-credentials: false
+
+      - name: Check request folder
+        run: |
+          if [ ! -f "$REQUEST_DIR/main.tf" ]; then
+            echo "::error::$REQUEST_DIR/main.tf not found on main. Destroy must run before the PR that deletes the folder is merged; to recover, restore the folder on main and run destroy again."
+            exit 1
+          fi
+
+      - uses: actions/create-github-app-token@v3.5.0
+        id: app-token
+        if: vars.CI_APP_ID != '' # optional while terraform-modules is public
+        with:
+          app-id: ${{ vars.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: terraform-modules
+          permission-contents: read
+
+      - name: Let Terraform read private modules
+        if: vars.CI_APP_ID != ''
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: git config --global url."https://x-access-token:${APP_TOKEN}@github.com/".insteadOf "https://github.com/"
+
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: ${{ vars.GHA_APPLY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # The org SCP AwsMandatoryTagsForResources needs a created_date tag on create.
+      # Use the date the request folder was first committed, so it never changes.
+      - name: Set created_date
+        env:
+          DIR: ${{ inputs.request_dir }}
+        run: |
+          set -euo pipefail
+          d=$(git log --diff-filter=A --format=%cs -- "$DIR/main.tf" | tail -1)
+          if [ -z "$d" ]; then d=$(date -u +%F); fi
+          echo "TF_VAR_created_date=$d" >> "$GITHUB_ENV"
+          echo "created_date=$d"
+
+      - uses: hashicorp/setup-terraform@v4.0.1
+        with:
+          terraform_version: ${{ vars.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform destroy
+        working-directory: ${{ inputs.request_dir }}
+        run: |
+          set -euo pipefail
+          terraform init -input=false
+          terraform destroy -auto-approve -input=false

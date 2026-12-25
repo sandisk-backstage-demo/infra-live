@@ -1,0 +1,14 @@
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: smoke-bucket-s3
+  description: Smoke test S3 bucket for the infra-live GitOps pipeline (dev)
+  links:
+    - url: https://us-east-1.console.aws.amazon.com/s3/buckets/sbd-smoke-704019167181?region=us-east-1
+      title: Open in S3 console
+    - url: https://github.com/sandisk-backstage-demo/infra-live/tree/main/requests/test/smoke-bucket
+      title: Request and Terraform
+spec:
+  type: s3-bucket
+  owner: group:platform
+  system: platform

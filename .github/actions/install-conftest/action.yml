@@ -1,0 +1,27 @@
+name: Install conftest
+description: Downloads conftest from its GitHub release, checks the SHA-256 checksum, and adds it to PATH.
+inputs:
+  version:
+    description: conftest version, with or without a leading v (for example 0.71.1)
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install conftest
+      shell: bash
+      env:
+        CONFTEST_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        v="${CONFTEST_VERSION#v}"
+        file="conftest_${v}_Linux_x86_64.tar.gz"
+        base="https://github.com/open-policy-agent/conftest/releases/download/v${v}"
+        mkdir -p "$RUNNER_TEMP/conftest" "$RUNNER_TEMP/bin"
+        cd "$RUNNER_TEMP/conftest"
+        curl -fsSLO "$base/$file"
+        curl -fsSLO "$base/checksums.txt"
+        awk -v f="$file" '$2 == f' checksums.txt | sha256sum -c -
+        tar -xzf "$file" conftest
+        mv conftest "$RUNNER_TEMP/bin/conftest"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/bin/conftest" --version

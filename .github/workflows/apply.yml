@@ -1,0 +1,295 @@
+# Applies the request folder changed by the squash-merged commit on main.
+# It re-plans on main and re-checks policy, so what is applied always passes
+# policy, even when the PR plan was stale. Every apply writes an audit record.
+# The `detect` job finds the folder first. When there is nothing to apply
+# (the first commit of the repo has no parent, or the folder was deleted),
+# the `apply` job is skipped and never waits at the approval environment.
+name: apply
+
+on:
+  push:
+    branches: [main]
+    paths: ['requests/**']
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: apply
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Runs without the approval environment, so a push with nothing to apply
+  # (first commit of the repo, a deleted request folder) ends here and never
+  # waits for an approval.
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      dir: ${{ steps.req.outputs.dir }}
+      name: ${{ steps.req.outputs.name }}
+      exists: ${{ steps.req.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Find request folder
+        id: req
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify --quiet 'HEAD~1^{commit}' >/dev/null; then
+            echo "::notice::First commit on main (no parent commit); nothing to apply. Add requests through a pull request."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          dirs=$(git diff --name-only HEAD~1 HEAD -- requests/ | cut -d/ -f1-3 | sort -u)
+          count=$(printf '%s\n' "$dirs" | grep -c . || true)
+          if [ "$count" -ne 1 ]; then
+            echo "::error::A commit must change exactly one request folder (found $count). Use squash merge."
+            printf '%s\n' "$dirs"
+            exit 1
+          fi
+          if ! [[ "$dirs" =~ ^requests/[a-z0-9-]+/[a-z0-9-]+$ ]]; then
+            echo "::error::Changed path '$dirs' is not a request folder (requests/<type>/<name>)"
+            exit 1
+          fi
+          echo "dir=$dirs" >> "$GITHUB_OUTPUT"
+          echo "name=${dirs##*/}" >> "$GITHUB_OUTPUT"
+          if [ -d "$dirs" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$dirs was deleted; nothing to apply."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  apply:
+    needs: detect
+    if: needs.detect.outputs.exists == 'true'
+    runs-on: ubuntu-latest
+    # Option A/C: environment approval with required reviewers = team managers.
+    # Option B: delete the next line (and trust ref:refs/heads/main in sbd-gha-apply).
+    environment: approval
+    env:
+      HAS_INFRACOST: ${{ secrets.INFRACOST_API_KEY != '' }}
+      POLICY_REF: ${{ vars.POLICY_REF }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # full history: created_date is the first commit of the request folder
+          persist-credentials: false
+
+      # Optional: terraform-modules is public for the demo (see plan.yml).
+      - uses: actions/create-github-app-token@v3.5.0
+        id: app-token
+        if: vars.CI_APP_ID != ''
+        with:
+          app-id: ${{ vars.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: terraform-modules
+          permission-contents: read
+
+      - name: Let Terraform read private modules
+        if: vars.CI_APP_ID != ''
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: git config --global url."https://x-access-token:${APP_TOKEN}@github.com/".insteadOf "https://github.com/"
+
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: ${{ vars.GHA_APPLY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # The org SCP AwsMandatoryTagsForResources needs a created_date tag on create.
+      # Use the date the request folder was first committed, so it never changes.
+      - name: Set created_date
+        env:
+          DIR: ${{ needs.detect.outputs.dir }}
+        run: |
+          set -euo pipefail
+          d=$(git log --diff-filter=A --format=%cs -- "$DIR/main.tf" | tail -1)
+          if [ -z "$d" ]; then d=$(date -u +%F); fi
+          echo "TF_VAR_created_date=$d" >> "$GITHUB_ENV"
+          echo "created_date=$d"
+
+      - uses: hashicorp/setup-terraform@v4.0.1
+        with:
+          terraform_version: ${{ vars.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform plan
+        id: plan
+        working-directory: ${{ needs.detect.outputs.dir }}
+        run: |
+          set -euo pipefail
+          terraform init -input=false
+          terraform plan -input=false -out=tfplan
+          terraform show -json tfplan > plan.json
+
+      # Policy comes from terraform-modules at a pinned tag, never from the request.
+      - name: Check out policy
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/terraform-modules
+          ref: ${{ vars.POLICY_REF }}
+          token: ${{ steps.app-token.outputs.token || github.token }}
+          path: .policy-src
+          persist-credentials: false
+
+      - name: Install conftest
+        uses: ./.github/actions/install-conftest
+        with:
+          version: ${{ vars.CONFTEST_VERSION }}
+
+      - name: Write policy data
+        env:
+          DIR: ${{ needs.detect.outputs.dir }}
+        run: |
+          set -euo pipefail
+          ami=$(aws ssm get-parameter --name /sbd/golden-ami/al2023 --query Parameter.Value --output text)
+          env_name=$(yq '.environment' "$DIR/request.yaml")
+          jq -n --arg ami "$ami" --arg env "$env_name" \
+            '{approved_amis: [$ami], request_environment: $env}' > policy-data.json
+          cat policy-data.json
+
+      # No continue-on-error: a policy failure stops the apply.
+      - name: Policy check
+        id: policy
+        env:
+          DIR: ${{ needs.detect.outputs.dir }}
+        run: |
+          set -o pipefail
+          conftest test "$DIR/plan.json" \
+            -p .policy-src/policy/main \
+            --data .policy-src/policy/data \
+            --data policy-data.json \
+            --namespace main --no-color | tee policy.txt
+
+      # Cost is only recorded in the audit record here; the budget gate ran on the PR.
+      - uses: infracost/actions/setup@v5.0.2
+        if: steps.policy.outcome == 'success' && env.HAS_INFRACOST == 'true'
+        continue-on-error: true
+        with:
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+
+      - name: Cost estimate
+        if: steps.policy.outcome == 'success' && env.HAS_INFRACOST == 'true'
+        continue-on-error: true
+        env:
+          DIR: ${{ needs.detect.outputs.dir }}
+        run: infracost breakdown --path "$DIR/plan.json" --format json --out-file cost.json
+
+      - name: Terraform apply
+        id: apply
+        if: steps.policy.outcome == 'success'
+        working-directory: ${{ needs.detect.outputs.dir }}
+        run: terraform apply -input=false tfplan
+
+      - name: Terraform outputs
+        if: steps.apply.outcome == 'success'
+        working-directory: ${{ needs.detect.outputs.dir }}
+        run: terraform output -json > outputs.json
+
+      - name: Write audit record
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIR: ${{ needs.detect.outputs.dir }}
+          NAME: ${{ needs.detect.outputs.name }}
+          AUDIT_BUCKET: ${{ vars.AUDIT_BUCKET }}
+          # pass | fail | not_run (init, re-plan, policy checkout or SSM failed before policy ran)
+          POLICY_RESULT: ${{ steps.policy.outcome == 'success' && 'pass' || (steps.policy.outcome == 'failure' && 'fail' || 'not_run') }}
+          APPLY_RESULT: ${{ steps.apply.outcome == 'success' && 'success' || 'failure' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          req='{}'
+          if [ -f "$DIR/request.yaml" ]; then
+            req=$(yq -o=json '.' "$DIR/request.yaml")
+          fi
+          pr=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" --jq '.[0].number // empty')
+          pr_url=""
+          approvers='[]'
+          if [ -n "$pr" ]; then
+            pr_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pull/${pr}"
+            approvers=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}/reviews?per_page=100" \
+              --jq '[.[] | select(.state=="APPROVED") | .user.login] | unique')
+          fi
+          cost=""
+          if [ -f cost.json ]; then
+            cost=$(jq -r '.totalMonthlyCost // ""' cost.json)
+          fi
+          # Only non-sensitive outputs go into the audit record.
+          outputs='{}'
+          if [ -f "$DIR/outputs.json" ]; then
+            outputs=$(jq 'with_entries(select(.value.sensitive == false) | .value = .value.value)' "$DIR/outputs.json")
+          fi
+          jq -n \
+            --arg request "$DIR" \
+            --argjson req "$req" \
+            --arg pr_url "$pr_url" \
+            --argjson approvers "$approvers" \
+            --arg commit_sha "$GITHUB_SHA" \
+            --arg policy_ref "$POLICY_REF" \
+            --arg policy_result "$POLICY_RESULT" \
+            --arg monthly_cost "$cost" \
+            --arg apply_result "$APPLY_RESULT" \
+            --arg run_url "$RUN_URL" \
+            --argjson outputs "$outputs" \
+            '{
+              request: $request,
+              type: ($req.type // ""),
+              environment: ($req.environment // ""),
+              requester: ($req.requester // ""),
+              manager: ($req.manager // ""),
+              pr_url: $pr_url,
+              approvers: $approvers,
+              commit_sha: $commit_sha,
+              policy_ref: $policy_ref,
+              policy_result: $policy_result,
+              monthly_cost: $monthly_cost,
+              apply_result: $apply_result,
+              run_url: $run_url,
+              outputs: $outputs
+            }' > audit.json
+          cat audit.json
+          aws s3 cp audit.json "s3://${AUDIT_BUCKET}/applies/$(date -u +%Y)/$(date -u +%m)/${NAME}-${GITHUB_SHA}.json"
+
+      # Start the app build (ecs-api requests) once the infrastructure exists.
+      - name: Read app_repo
+        id: app
+        if: ${{ !cancelled() && steps.apply.outcome == 'success' }}
+        env:
+          DIR: ${{ needs.detect.outputs.dir }}
+        run: |
+          set -euo pipefail
+          repo=$(yq '.app_repo // ""' "$DIR/request.yaml")
+          if [ -n "$repo" ] && ! [[ "$repo" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::request.yaml app_repo '$repo' is not a valid repository name"
+            exit 1
+          fi
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/create-github-app-token@v3.5.0
+        id: build-token
+        if: ${{ !cancelled() && steps.app.outputs.repo != '' }}
+        with:
+          app-id: ${{ vars.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.app.outputs.repo }}
+          permission-actions: write
+
+      - name: Start app build
+        if: ${{ !cancelled() && steps.app.outputs.repo != '' }}
+        env:
+          GH_TOKEN: ${{ steps.build-token.outputs.token }}
+          APP_REPO: ${{ github.repository_owner }}/${{ steps.app.outputs.repo }}
+        run: gh workflow run build.yml -R "$APP_REPO" --ref main

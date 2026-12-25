@@ -1,0 +1,301 @@
+# Plans the one request folder a pull request changes, then runs policy,
+# cost and budget checks and posts the results to the PR.
+# The job name `plan` is the required status check on `main`.
+#
+# Accepted demo risk: this job runs PR-branch Terraform (init/validate/plan)
+# while it holds the sbd-gha-plan credentials (ReadOnlyAccess plus the state
+# lock file and audit plans/ prefix) and the CI app token for terraform-modules.
+# A PR author with write access could read both, for example with a
+# data "external" source. Fork PRs get neither secrets nor OIDC tokens.
+# Mitigation for the demo: only trusted people can push request/* branches
+# (see "Security notes" in README.md). A production setup would plan in a
+# sandboxed runner or require approval before plan runs.
+name: plan
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['requests/**']
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: plan-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    env:
+      HAS_INFRACOST: ${{ secrets.INFRACOST_API_KEY != '' }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      POLICY_REF: ${{ vars.POLICY_REF }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find request folder
+        id: req
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          dirs=$(git diff --name-only "origin/${BASE_REF}...HEAD" -- requests/ | cut -d/ -f1-3 | sort -u)
+          count=$(printf '%s\n' "$dirs" | grep -c . || true)
+          if [ "$count" -ne 1 ]; then
+            echo "::error::A pull request must change exactly one request folder (found $count)"
+            printf '%s\n' "$dirs"
+            exit 1
+          fi
+          if ! [[ "$dirs" =~ ^requests/[a-z0-9-]+/[a-z0-9-]+$ ]]; then
+            echo "::error::Changed path '$dirs' is not a request folder (requests/<type>/<name>)"
+            exit 1
+          fi
+          echo "dir=$dirs" >> "$GITHUB_OUTPUT"
+          if [ -d "$dirs" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::$dirs was deleted in this pull request; nothing to plan. Run the destroy workflow for it BEFORE merging (destroy needs $dirs/main.tf on main). After the merge, the apply workflow skips its apply job because the folder is gone; no approval is needed."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check request files
+        if: steps.req.outputs.exists == 'true'
+        env:
+          DIR: ${{ steps.req.outputs.dir }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for f in main.tf request.yaml README.md; do
+            if [ ! -f "$DIR/$f" ]; then
+              echo "::error::$DIR/$f is missing"
+              missing=1
+            fi
+          done
+          if [ ! -f "$DIR/request.yaml" ]; then
+            exit 1
+          fi
+          # ecs-api requests keep their catalog Resources in the app repo
+          # (guide Phase 6 step 2), so only other types need catalog-info.yaml.
+          req_type=$(yq '.type // ""' "$DIR/request.yaml")
+          if [ "$req_type" != "ecs-api" ] && [ ! -f "$DIR/catalog-info.yaml" ]; then
+            echo "::error::$DIR/catalog-info.yaml is missing (required for type '$req_type')"
+            missing=1
+          fi
+          env_name=$(yq '.environment // ""' "$DIR/request.yaml")
+          case "$env_name" in
+            dev|staging|prod) ;;
+            *) echo "::error::request.yaml environment '$env_name' must be dev, staging or prod"; missing=1 ;;
+          esac
+          exit "$missing"
+
+      - uses: actions/create-github-app-token@v3.5.0
+        id: app-token
+        # Optional: terraform-modules is public for the demo, so the CI app is only
+        # needed if that repo is made private again (set vars.CI_APP_ID then).
+        if: steps.req.outputs.exists == 'true' && vars.CI_APP_ID != ''
+        with:
+          app-id: ${{ vars.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: terraform-modules
+          permission-contents: read
+
+      - name: Let Terraform read private modules
+        if: steps.req.outputs.exists == 'true' && vars.CI_APP_ID != ''
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: git config --global url."https://x-access-token:${APP_TOKEN}@github.com/".insteadOf "https://github.com/"
+
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        if: steps.req.outputs.exists == 'true'
+        with:
+          role-to-assume: ${{ vars.GHA_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # The org SCP AwsMandatoryTagsForResources needs a created_date tag on create.
+      # Use the date the request folder was first committed, so it never changes.
+      - name: Set created_date
+        if: steps.req.outputs.exists == 'true'
+        env:
+          DIR: ${{ steps.req.outputs.dir }}
+        run: |
+          set -euo pipefail
+          d=$(git log --diff-filter=A --format=%cs -- "$DIR/main.tf" | tail -1)
+          if [ -z "$d" ]; then d=$(date -u +%F); fi
+          echo "TF_VAR_created_date=$d" >> "$GITHUB_ENV"
+          echo "created_date=$d"
+
+      - uses: hashicorp/setup-terraform@v4.0.1
+        if: steps.req.outputs.exists == 'true'
+        with:
+          terraform_version: ${{ vars.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform plan
+        id: plan
+        if: steps.req.outputs.exists == 'true'
+        working-directory: ${{ steps.req.outputs.dir }}
+        run: |
+          set -euo pipefail
+          terraform fmt -check -recursive
+          terraform init -input=false
+          terraform validate
+          terraform plan -input=false -out=tfplan
+          terraform show -json tfplan > plan.json
+
+      - name: Upload plan
+        if: steps.req.outputs.exists == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: plan
+          path: ${{ steps.req.outputs.dir }}/plan.json
+          retention-days: 7
+
+      # Policy comes from terraform-modules at a pinned tag, never from the PR.
+      - name: Check out policy
+        if: steps.req.outputs.exists == 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/terraform-modules
+          ref: ${{ vars.POLICY_REF }}
+          token: ${{ steps.app-token.outputs.token || github.token }}
+          path: .policy-src
+          persist-credentials: false
+
+      - name: Install conftest
+        if: steps.req.outputs.exists == 'true'
+        uses: ./.github/actions/install-conftest
+        with:
+          version: ${{ vars.CONFTEST_VERSION }}
+
+      - name: Write policy data
+        if: steps.req.outputs.exists == 'true'
+        env:
+          DIR: ${{ steps.req.outputs.dir }}
+        run: |
+          set -euo pipefail
+          ami=$(aws ssm get-parameter --name /sbd/golden-ami/al2023 --query Parameter.Value --output text)
+          env_name=$(yq '.environment' "$DIR/request.yaml")
+          jq -n --arg ami "$ami" --arg env "$env_name" \
+            '{approved_amis: [$ami], request_environment: $env}' > policy-data.json
+          cat policy-data.json
+
+      - name: Policy check
+        id: policy
+        if: steps.req.outputs.exists == 'true'
+        continue-on-error: true
+        env:
+          DIR: ${{ steps.req.outputs.dir }}
+        run: |
+          set -o pipefail
+          conftest test "$DIR/plan.json" \
+            -p .policy-src/policy/main \
+            --data .policy-src/policy/data \
+            --data policy-data.json \
+            --namespace main --no-color | tee policy.txt
+
+      # Cost steps run only when the INFRACOST_API_KEY secret is set.
+      - uses: infracost/actions/setup@v5.0.2
+        if: steps.req.outputs.exists == 'true' && env.HAS_INFRACOST == 'true'
+        with:
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+
+      - name: Cost estimate
+        if: steps.req.outputs.exists == 'true' && env.HAS_INFRACOST == 'true'
+        env:
+          DIR: ${{ steps.req.outputs.dir }}
+        run: infracost breakdown --path "$DIR/plan.json" --format json --out-file cost.json
+
+      - name: Budget check
+        id: budget
+        if: steps.req.outputs.exists == 'true' && env.HAS_INFRACOST == 'true'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          conftest test cost.json \
+            -p .policy-src/policy/budget \
+            --data .policy-src/policy/data \
+            --data policy-data.json \
+            --namespace budget --no-color | tee budget.txt
+
+      - name: Cost comment
+        if: steps.req.outputs.exists == 'true' && env.HAS_INFRACOST == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          infracost comment github --path cost.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --pull-request "$PR_NUMBER" \
+            --github-token "$GH_TOKEN" \
+            --behavior update
+
+      - name: Policy comment
+        if: ${{ !cancelled() && steps.policy.outcome != 'skipped' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIR: ${{ steps.req.outputs.dir }}
+          POLICY_OUTCOME: ${{ steps.policy.outcome }}
+          BUDGET_OUTCOME: ${{ steps.budget.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            if [ "$POLICY_OUTCOME" = "success" ]; then
+              echo "## ✅ Policy check passed"
+            else
+              echo "## ❌ Policy check failed"
+            fi
+            echo
+            # shellcheck disable=SC2016 # backticks are Markdown, not command substitution
+            printf 'Request `%s`, policy `%s`, commit `%s`\n' "$DIR" "$POLICY_REF" "$HEAD_SHA"
+            echo
+            echo '```'
+            cat policy.txt 2>/dev/null || echo "(no policy output)"
+            echo '```'
+            if [ -f budget.txt ]; then
+              echo
+              if [ "$BUDGET_OUTCOME" = "success" ]; then
+                echo "### ✅ Budget check passed"
+              else
+                echo "### ❌ Budget check failed"
+              fi
+              echo
+              echo '```'
+              cat budget.txt
+              echo '```'
+            fi
+          } > policy.md
+          gh pr comment "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --body-file policy.md
+
+      - name: Copy plan to audit bucket
+        if: ${{ !cancelled() && steps.plan.outcome == 'success' }}
+        env:
+          DIR: ${{ steps.req.outputs.dir }}
+          AUDIT_BUCKET: ${{ vars.AUDIT_BUCKET }}
+        run: |
+          set -euo pipefail
+          dest="s3://${AUDIT_BUCKET}/plans/pr-${PR_NUMBER}/${HEAD_SHA}/"
+          for f in "$DIR/plan.json" cost.json policy.txt budget.txt; do
+            if [ -f "$f" ]; then
+              aws s3 cp "$f" "$dest"
+            fi
+          done
+
+      - name: Fail on policy or budget
+        if: steps.policy.outcome == 'failure' || steps.budget.outcome == 'failure'
+        env:
+          POLICY_OUTCOME: ${{ steps.policy.outcome }}
+          BUDGET_OUTCOME: ${{ steps.budget.outcome }}
+        run: |
+          echo "::error::Policy check: $POLICY_OUTCOME, budget check: $BUDGET_OUTCOME. See the PR comment."
+          exit 1

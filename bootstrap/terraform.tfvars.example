@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars and replace the sample values.
+account_id         = "704019167181" # Sandbox account (profile Sandbox)
+aws_region         = "us-east-1"
+github_org         = "sandisk-backstage-demo"
+infra_live_repo    = "infra-live"
+github_plan_option = "C" # GitHub Free + public infra-live. A or C: environment `approval`; B: pushes to main

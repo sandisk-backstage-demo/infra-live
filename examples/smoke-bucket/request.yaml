@@ -1,0 +1,6 @@
+type: test           # ec2 | ecs-api | eks; "test" is only for this hand-written smoke request
+name: smoke-bucket
+environment: dev
+requester: user:default/amitvaja-prama   # sample; replace with a real catalog user
+manager: amitvaja-prama                    # sample; replace with the manager's GitHub login
+app_repo: ''         # only for ecs-api
