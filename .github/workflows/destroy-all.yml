@@ -1,0 +1,68 @@
+# One-click teardown after a demo: destroys every request folder on main
+# (EC2, ECS API, EKS, ...). Each folder runs destroy.yml and waits at the
+# `approval` environment, so the manager approves the teardown.
+# Then idle the shared foundation from a laptop (SETUP-GUIDE section 6).
+#   gh workflow run destroy-all.yml -R sandisk-backstage-demo/infra-live --ref main -f confirm=destroy-all
+name: destroy-all
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type destroy-all to confirm'
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      dirs: ${{ steps.find.outputs.dirs }}
+      count: ${{ steps.find.outputs.count }}
+    steps:
+      - name: Check confirmation and branch
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIRM" != "destroy-all" ]; then
+            echo "::error::Type destroy-all to confirm (got '$CONFIRM')"
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run destroy-all from main (got $GITHUB_REF)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find request folders
+        id: find
+        run: |
+          set -euo pipefail
+          dirs=$(find requests -mindepth 2 -maxdepth 2 -type d 2>/dev/null | while read -r d; do [ -f "$d/main.tf" ] && echo "$d"; done | sort)
+          count=$(printf '%s\n' "$dirs" | grep -c . || true)
+          json=$(printf '%s\n' "$dirs" | grep . | jq -R . | jq -sc . || echo '[]')
+          [ "$count" -eq 0 ] && json='[]'
+          echo "Request folders to destroy ($count):"
+          printf '%s\n' "$dirs"
+          echo "dirs=$json" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+
+  destroy:
+    needs: list
+    if: needs.list.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        request_dir: ${{ fromJSON(needs.list.outputs.dirs) }}
+    uses: ./.github/workflows/destroy.yml
+    with:
+      request_dir: ${{ matrix.request_dir }}
+    secrets: inherit

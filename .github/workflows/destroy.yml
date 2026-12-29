@@ -9,6 +9,12 @@ on:
         description: 'Request folder to destroy, for example requests/test/smoke-bucket'
         required: true
         type: string
+  # Also called by destroy-all.yml, once per request folder.
+  workflow_call:
+    inputs:
+      request_dir:
+        required: true
+        type: string
 
 permissions:
   id-token: write
