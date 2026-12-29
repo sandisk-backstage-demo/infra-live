@@ -1,0 +1,6 @@
+type: ecs-api
+name: payment-api-live
+environment: dev
+requester: user:default/amitvaja-prama
+manager: amitvaja-prama
+app_repo: payment-api-live
