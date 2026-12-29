@@ -1,0 +1,14 @@
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: sandisk-demo-eks-eks
+  description: Governed EKS cluster, 2 x m6a.large (dev)
+  links:
+    - url: https://us-east-1.console.aws.amazon.com/eks/clusters/sandisk-demo-eks?region=us-east-1
+      title: Open in EKS console
+    - url: https://github.com/sandisk-backstage-demo/infra-live/tree/main/requests/eks/sandisk-demo-eks
+      title: Request and Terraform
+spec:
+  type: kubernetes-cluster
+  owner: user:default/amitvaja-prama
+  system: platform
