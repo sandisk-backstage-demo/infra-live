@@ -37,7 +37,7 @@ provider "aws" {
 }
 
 module "eks" {
-  source             = "git::https://github.com/sandisk-backstage-demo/terraform-modules.git//modules/eks-cluster?ref=v0.2.2"
+  source             = "git::https://github.com/sandisk-backstage-demo/terraform-modules.git//modules/eks-cluster?ref=v0.2.3"
   name               = "sandisk-demo-eks"
   environment        = "dev"
   node_instance_type = "m6a.large"
@@ -48,6 +48,16 @@ module "eks" {
   admin_principal_arn = "arn:aws:iam::704019167181:role/sbd-eks-admin"
   backstage_role_arn  = "arn:aws:iam::704019167181:role/sbd-backstage-eks-read"
   public_access_cidrs = ["54.84.86.123/32", "1.38.232.45/32"] # portal NAT IP + presenter IP
+
+  # Read-only console access (nodes, workloads) for every IAM Identity Center role in the account.
+  # SSO role ARNs without the aws-reserved/sso.amazonaws.com/ path.
+  console_view_principal_arns = [
+    "arn:aws:iam::704019167181:role/AWSReservedSSO_Infra_AdministratorsRole_aa32cbd1c8135e93",
+    "arn:aws:iam::704019167181:role/AWSReservedSSO_Infra_Leads_Role_0514889fa537c5ac",
+    "arn:aws:iam::704019167181:role/AWSReservedSSO_PlatformAdminAccess_6ddf99aa813a6619",
+    "arn:aws:iam::704019167181:role/AWSReservedSSO_PowerUserAccess_Prama_8d8afa84976bea53",
+    "arn:aws:iam::704019167181:role/AWSReservedSSO_ReadOnlyAccess-PMO_267bc2d9e785f0b0",
+  ]
 }
 
 output "cluster_name" {
