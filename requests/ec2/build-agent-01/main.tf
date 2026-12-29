@@ -30,7 +30,6 @@ provider "aws" {
       created_by        = "amitvaja-prama"
       created_date      = var.created_date
       owner             = "amitvaja-prama"
-      business_unit     = "Storage"
       department_name   = "Platform-Engineering"
       department_number = "1002"
       application       = "build-agent"
