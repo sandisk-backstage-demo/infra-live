@@ -279,7 +279,7 @@ jobs:
 
       - uses: actions/create-github-app-token@v3.5.0
         id: build-token
-        if: ${{ !cancelled() && steps.app.outputs.repo != '' }}
+        if: ${{ !cancelled() && steps.app.outputs.repo != '' && vars.CI_APP_ID != '' }}
         with:
           app-id: ${{ vars.CI_APP_ID }}
           private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
@@ -287,8 +287,18 @@ jobs:
           repositories: ${{ steps.app.outputs.repo }}
           permission-actions: write
 
+      # Without the optional CI app, print the one-line command to start the build.
+      - name: App build command (no CI app)
+        if: ${{ !cancelled() && steps.app.outputs.repo != '' && vars.CI_APP_ID == '' }}
+        env:
+          APP_REPO: ${{ github.repository_owner }}/${{ steps.app.outputs.repo }}
+        run: |
+          echo "::notice::Infrastructure is ready. Start the app build: gh workflow run build.yml -R $APP_REPO --ref main"
+          echo "### Next step" >> "$GITHUB_STEP_SUMMARY"
+          echo "Start the app build: \`gh workflow run build.yml -R $APP_REPO --ref main\`" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Start app build
-        if: ${{ !cancelled() && steps.app.outputs.repo != '' }}
+        if: ${{ !cancelled() && steps.app.outputs.repo != '' && vars.CI_APP_ID != '' }}
         env:
           GH_TOKEN: ${{ steps.build-token.outputs.token }}
           APP_REPO: ${{ github.repository_owner }}/${{ steps.app.outputs.repo }}
