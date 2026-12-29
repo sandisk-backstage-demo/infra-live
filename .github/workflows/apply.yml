@@ -172,6 +172,16 @@ jobs:
             --data policy-data.json \
             --namespace main --no-color | tee policy.txt
 
+      # Budget gate again on main, from the plan (no continue-on-error: over budget stops the apply).
+      - name: Budget check
+        id: budget
+        if: steps.policy.outcome == 'success'
+        env:
+          DIR: ${{ needs.detect.outputs.dir }}
+        run: |
+          set -o pipefail
+          conftest test "$DIR/plan.json"             -p .policy-src/policy/plancost             --data .policy-src/policy/data             --data policy-data.json             --namespace plancost --no-color | tee budget.txt
+
       # Cost is only recorded in the audit record here; the budget gate ran on the PR.
       - uses: infracost/actions/setup@v5.0.2
         if: steps.policy.outcome == 'success' && env.HAS_INFRACOST == 'true'
@@ -188,7 +198,7 @@ jobs:
 
       - name: Terraform apply
         id: apply
-        if: steps.policy.outcome == 'success'
+        if: steps.policy.outcome == 'success' && steps.budget.outcome == 'success'
         working-directory: ${{ needs.detect.outputs.dir }}
         run: terraform apply -input=false tfplan
 
