@@ -15,6 +15,10 @@ locals {
       type  = "StringList"
       value = join(",", module.vpc.private_subnets)
     }
+    "/sbd/network/public_subnet_ids" = {
+      type  = "StringList"
+      value = join(",", module.vpc.public_subnets)
+    }
     "/sbd/dns/zone_id" = {
       type  = "String"
       value = var.create_private_zone ? aws_route53_zone.private[0].zone_id : "none" # "none" = no private zone
