@@ -297,15 +297,17 @@ jobs:
           repositories: ${{ steps.app.outputs.repo }}
           permission-actions: write
 
-      # Without the optional CI app, print the one-line command to start the build.
-      - name: App build command (no CI app)
+      # Without the optional CI app, the app repo's first build run (started when the
+      # template created the repo) waits for this apply and then deploys by itself.
+      - name: App build (no CI app)
         if: ${{ !cancelled() && steps.app.outputs.repo != '' && vars.CI_APP_ID == '' }}
         env:
           APP_REPO: ${{ github.repository_owner }}/${{ steps.app.outputs.repo }}
         run: |
-          echo "::notice::Infrastructure is ready. Start the app build: gh workflow run build.yml -R $APP_REPO --ref main"
-          echo "### Next step" >> "$GITHUB_STEP_SUMMARY"
-          echo "Start the app build: \`gh workflow run build.yml -R $APP_REPO --ref main\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Infrastructure is ready. The waiting build in $APP_REPO now builds and deploys the app."
+          echo "### App build" >> "$GITHUB_STEP_SUMMARY"
+          echo "The build in [$APP_REPO](https://github.com/$APP_REPO/actions) was waiting for this apply and now deploys the app." >> "$GITHUB_STEP_SUMMARY"
+          echo "If it timed out: \`gh workflow run build.yml -R $APP_REPO --ref main\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Start app build
         if: ${{ !cancelled() && steps.app.outputs.repo != '' && vars.CI_APP_ID != '' }}
