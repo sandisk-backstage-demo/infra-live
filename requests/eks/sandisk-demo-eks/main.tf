@@ -37,7 +37,7 @@ provider "aws" {
 }
 
 module "eks" {
-  source             = "git::https://github.com/sandisk-backstage-demo/terraform-modules.git//modules/eks-cluster?ref=v0.2.4"
+  source             = "git::https://github.com/sandisk-backstage-demo/terraform-modules.git//modules/eks-cluster?ref=v0.2.6"
   name               = "sandisk-demo-eks"
   environment        = "dev"
   node_instance_type = "m6a.large"
@@ -47,7 +47,9 @@ module "eks" {
   # Platform constants (sample values; replace with the real ARNs and CIDRs from IMPLEMENTATION-LOG.md).
   admin_principal_arn = "arn:aws:iam::704019167181:role/sbd-eks-admin"
   backstage_role_arn  = "arn:aws:iam::704019167181:role/sbd-backstage-eks-read"
-  public_access_cidrs = ["54.84.86.123/32", "1.38.232.45/32"] # portal NAT IP + presenter IP
+  # Demo exception: API endpoint reachable from anywhere (IAM credentials and an access entry are still required).
+  public_access_cidrs     = ["0.0.0.0/0"]
+  allow_api_from_anywhere = true
 
   # Read-only console access (nodes, workloads) for every IAM Identity Center role in the account.
   # Full SSO role ARNs, path included (EKS access entries require it).
