@@ -165,6 +165,15 @@ data "aws_iam_policy_document" "apply" {
     resources = ["*"]
   }
 
+  # EKS CreateNodegroup checks that AWSServiceRoleForAmazonEKSNodegroup exists
+  # with iam:GetRole on the caller's credentials. Read-only, service-linked roles only.
+  statement {
+    sid       = "ReadServiceLinkedRoles"
+    effect    = "Allow"
+    actions   = ["iam:GetRole"]
+    resources = ["arn:aws:iam::${var.account_id}:role/aws-service-role/*"]
+  }
+
   # The EKS module's aws_iam_session_context data source calls iam:GetRole on the
   # caller's own role (KMS key administrator and cluster-creator access entry).
   statement {
