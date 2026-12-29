@@ -37,11 +37,16 @@ provider "aws" {
 }
 
 module "app" {
-  source            = "git::https://github.com/sandisk-backstage-demo/terraform-modules.git//modules/ecs-api-service?ref=v0.2.4"
+  source            = "git::https://github.com/sandisk-backstage-demo/terraform-modules.git//modules/ecs-api-service?ref=v0.2.6"
   name              = "payment-api"
   environment       = "dev"
   size              = "small"
   db_instance_class = "db.t4g.micro"
+
+  # Demo exception: public HTTPS on sandiskdemo.finomics.ai (ACM public certificate).
+  internet_facing = true
+  certificate_arn = "arn:aws:acm:us-east-1:704019167181:certificate/972898ff-f31f-4287-97c4-587e7aa566a5"
+  public_hostname = "sandiskdemo.finomics.ai"
 }
 
 output "service_url" {
