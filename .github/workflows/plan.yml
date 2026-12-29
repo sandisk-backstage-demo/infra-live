@@ -217,17 +217,17 @@ jobs:
           DIR: ${{ steps.req.outputs.dir }}
         run: infracost breakdown --path "$DIR/plan.json" --format json --out-file cost.json
 
+      # Budget: estimated monthly cost from the plan (list prices in policy/data/prices.json),
+      # compared with the environment budget. No external pricing service.
       - name: Budget check
         id: budget
-        if: steps.req.outputs.exists == 'true' && env.HAS_INFRACOST == 'true'
+        if: steps.req.outputs.exists == 'true'
         continue-on-error: true
+        env:
+          DIR: ${{ steps.req.outputs.dir }}
         run: |
           set -o pipefail
-          conftest test cost.json \
-            -p .policy-src/policy/budget \
-            --data .policy-src/policy/data \
-            --data policy-data.json \
-            --namespace budget --no-color | tee budget.txt
+          conftest test "$DIR/plan.json"             -p .policy-src/policy/plancost             --data .policy-src/policy/data             --data policy-data.json             --namespace plancost --no-color | tee budget.txt
 
       - name: Cost comment
         if: steps.req.outputs.exists == 'true' && env.HAS_INFRACOST == 'true'
