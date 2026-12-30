@@ -1,0 +1,6 @@
+type: ec2
+name: demo2
+environment: dev
+requester: user:default/amitvaja-prama
+manager: amitvaja-prama
+app_repo: ''
