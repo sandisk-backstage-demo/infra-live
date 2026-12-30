@@ -33,3 +33,5 @@ aws ssm start-session --target <sbd-ssm-helper instance id> --region us-east-1 \
 - Add `127.0.0.1 payment-api.demo.sandisk.internal` to the hosts file.
 - Trust the demo CA certificate (`demo_ca_cert_pem` from the foundation) in the system trust store, then restart the browser.
 - Open `https://payment-api.demo.sandisk.internal:8443/`. The JSON shows `db_time`.
+
+Rebuilt for the demo after the teardown.
