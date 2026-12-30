@@ -30,3 +30,5 @@ kubectl get nodes
 ```
 
 The cluster appears in the catalog as the Resource `sandisk-demo-eks-eks` about 2 minutes after merge.
+
+Rebuilt for the demo after the teardown.
